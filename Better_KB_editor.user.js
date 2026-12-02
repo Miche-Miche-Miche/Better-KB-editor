@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Better KB editor
 // @namespace    local.servicenow.better-kb-form
-// @version      0.12.0
-// @description  Sticky shortcuts and editor toolbar, accordion controls, collapsible attachment list and details, full-length editor.
+// @version      0.13.0
+// @description  Sticky shortcuts and editor toolbar, accordion controls, export to Google Docs or Markdown, collapsible attachment list and details, full-length editor.
 // @author       Miche (based on Destination LPS KB form by Lucas Vieites)
 // @homepageURL  https://github.com/Miche-Miche-Miche/Better-KB-editor
 // @match        https://*.service-now.com/kb_knowledge.do*
@@ -40,6 +40,12 @@ click does, and the browser remembers the last choice.
 - While an accordion is left open, ServiceNow's Publish button is replaced
 by "Close all accordions and publish", which closes them all and then
 runs ServiceNow's own Publish. With none open, Publish is untouched.
+- Two export buttons, in the grey bar's icon group and in ServiceNow's
+Source Code window: Google Docs (the article is copied as rich text and a
+new, empty document opens to paste it into) and Markdown (the article is
+saved as a .md file). Both export the article as it is in the editor.
+- In narrow windows the grey bar shows Show/Hide details and Open/Close
+accordions as icons only, so ServiceNow's own buttons keep their row.
 - Tab title "KBnumber - Title", the Check out label and the editor style sheet
 work as in the original script.
 Never saves anything on its own; use ServiceNow's normal Save/Update.
@@ -54,6 +60,7 @@ otherwise its shortcut icons appear as well.
 Maintainers: keep this note and the changelog up to date.
 */
 /** ChangeLog (newest first):
+v0.13.0: Export to Google Docs or Markdown; icon-only bar buttons in narrow windows
 v0.12.0: Open/Close accordions in the grey bar; Publish closes open accordions first
 v0.11.0: Attachment list opens and closes with Show/Hide; closed by default; choice remembered
 v0.10.1: Attachment card: one file per row, name then rename/download; all files shown
@@ -144,6 +151,28 @@ Knowledge Blocks, Workspace link, editor style sheet
     // to always publish straight away.
     PUBLISH_GUARD: true,
     PUBLISH_LABEL: 'Close all accordions and publish',
+    // Export the article: two buttons in the grey bar's icon group, and the
+    // same two in ServiceNow's Source Code window. Both export what is in
+    // the editor now, saved or not. Set to false to hide them.
+    EXPORT_BUTTONS: true,
+    // Nothing can be written to Google Docs from the browser without signing
+    // in to its API, so the Google Docs button copies the article as rich
+    // text and opens a new, empty document to paste it into. If the browser
+    // refuses the clipboard, the same article is saved as an .html file,
+    // which Google Drive opens with Google Docs.
+    GOOGLE_DOC_NEW_URL: 'https://docs.google.com/document/create',
+    // Accordions have no equivalent in Google Docs or Markdown: each one
+    // becomes its title in bold followed by its contents, so nothing is
+    // hidden in the export. Set to false to keep the <details> markup.
+    EXPORT_FLATTEN_ACCORDIONS: true,
+    // Start the export with the article's title as a heading and its
+    // address. Set to false to export the article's contents only.
+    EXPORT_SOURCE_LINE: true,
+    // Narrow windows: show Show/Hide details and Open/Close accordions in
+    // the grey bar as icons only (labels in the tooltip), which gives back
+    // the width ServiceNow needs to keep its own buttons on one row. Set to
+    // false to always show the labels.
+    COMPACT_TOOLS: true,
     // Keep the article editor's toolbar visible while scrolling a long
     // article: once the top of the editor passes under the grey bar, the
     // toolbar stays just below the bar. Set to false to turn it off.
@@ -207,6 +236,19 @@ Knowledge Blocks, Workspace link, editor style sheet
   const FORM_BAR_BUTTON = 'button.form_action_button.header';
   // Every UI action button on the form, in the grey bar and at the bottom.
   const FORM_ACTION_BUTTON = 'button.form_action_button';
+  // ServiceNow's Source Code window, found by its heading rather than by a
+  // class, so a ServiceNow upgrade cannot silently drop the buttons: the
+  // first dialog on the page whose heading reads "Source Code".
+  const DIALOG = '.tox-dialog, [role="dialog"], .modal-content';
+  const DIALOG_TITLE = '.tox-dialog__title, .modal-title, h1, h2, h3';
+  const DIALOG_FOOTER = '.tox-dialog__footer, .modal-footer, footer';
+  const SOURCE_HEADING = /source\s*code/i;
+  // Characters a file name cannot hold on Windows or macOS.
+  const UNSAFE_IN_NAME = /[\\/:*?"<>|]+/g;
+  // Markdown: the containers whose contents are blocks of their own, and the
+  // elements handled as blocks rather than as part of a line.
+  const MD_CONTAINERS = /^(DIV|SECTION|ARTICLE|MAIN|ASIDE|HEADER|FOOTER|FIGURE|DD|DT|DL)$/;
+  const MD_BLOCKS = /^(UL|OL|TABLE|PRE|BLOCKQUOTE)$/;
   // TinyMCE's accordions in the article are <details class="mce-accordion">
   // with a <summary> title; any other collapsible block counts as well, so
   // none is left open by mistake. The browser marks the open ones with the
@@ -228,6 +270,12 @@ Knowledge Blocks, Workspace link, editor style sheet
     version: [['path', { d: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z' }], ['path', { d: 'M14 3v5h5' }]],
     private: [['circle', { cx: 6.5, cy: 15, r: 3.5 }], ['circle', { cx: 17.5, cy: 15, r: 3.5 }], ['path', { d: 'M10 15h4M3 14l2.5-7H8M21 14l-2.5-7H16' }]],
     workspace: [['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }], ['path', { d: 'M9 4v16M9 10h12' }]],
+    // Show/Hide details and Open/Close accordions, for the icon-only bar.
+    details: [['path', { d: 'M4 7h16M4 12h16M4 17h10' }]],
+    accordion: [['rect', { x: 3, y: 4, width: 18, height: 5, rx: 1 }], ['rect', { x: 3, y: 12, width: 18, height: 5, rx: 1 }], ['path', { d: 'M3 20h18' }]],
+    // A page with text lines (Google Docs) and the Markdown mark.
+    docs: [['path', { d: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z' }], ['path', { d: 'M14 3v5h5M9 13h6M9 17h6' }]],
+    markdown: [['rect', { x: 2, y: 5, width: 20, height: 14, rx: 2 }], ['path', { d: 'M6 15.5V9l2.5 3L11 9v6.5' }], ['path', { d: 'M15 9v4.5M13 12.5l2 2.5 2-2.5' }]],
     copied: [['path', { d: 'M5 12.5l4.5 4.5L19 7' }]],
     copyFailed: [['path', { d: 'M12 3 2 20h20L12 3z' }], ['path', { d: 'M12 10v4M12 17h.01' }]]
   };
@@ -321,6 +369,7 @@ Knowledge Blocks, Workspace link, editor style sheet
         href: workspaceUrl(record.sysId)
       });
     }
+    if (CONFIG.EXPORT_BUTTONS) for (const entry of EXPORTS) items.push(entry);
     return items;
   }
   // Colour group for the Workflow lozenge, from its visible text.
@@ -450,7 +499,7 @@ Knowledge Blocks, Workspace link, editor style sheet
     style.textContent = `
     /* Colours in one place. The accent matches ServiceNow's form buttons.
     */
-    .${PREFIX}-bar, .${PREFIX}-dock {
+    .${PREFIX}-bar, .${PREFIX}-dock, .${PREFIX}-export {
     --${PREFIX}-ink: #1d2733; --${PREFIX}-muted: #5c6470; --${PREFIX}-accent: #3b4bd8;
     --${PREFIX}-line: #cdd2db; --${PREFIX}-soft: #eef0f3; --${PREFIX}-surface: #ffffff;
     --${PREFIX}-tip-bg: #1d2733; --${PREFIX}-tip-text: #ffffff;
@@ -638,6 +687,35 @@ Knowledge Blocks, Workspace link, editor style sheet
     #${PREFIX}-files.${PREFIX}-files-collapsed #header_attachment_list > li.manage_list { padding-bottom: 0 !important; }
     /* The separator ServiceNow draws under the attachment line, now empty. */
     .${PREFIX}-files-moved #${ATTACHMENT_LINE_ID} { display: none !important; }
+    /* Narrow windows: the two bar buttons keep their icon only (fitTools()
+    adds the class after measuring). The icons are built into the buttons
+    and only shown here, so switching costs no page change.
+    */
+    .${PREFIX}-toggle-icon { display: none; }
+    .${PREFIX}-tools-compact .${PREFIX}-toggle-icon { display: inline-flex; }
+    .${PREFIX}-tools-compact .${PREFIX}-toggle-text,
+    .${PREFIX}-tools-compact .${PREFIX}-chevron { display: none !important; }
+    .${PREFIX}-tools-compact .${PREFIX}-toggle {
+      justify-content: center; width: 28px; height: 28px;
+      padding: 0 !important; min-width: 0 !important;
+    }
+    .${PREFIX}-tools-compact .${PREFIX}-toggle .${PREFIX}-svg { width: 17px; height: 17px; }
+    /* Export buttons in ServiceNow's Source Code window, at the left of its
+    own Cancel/Save (the window's footer is a flex row; margin-right keeps
+    them apart when it is).
+    */
+    .${PREFIX}-export {
+      display: inline-flex; align-items: center; gap: .4rem;
+      margin: 0 auto 0 0; color: var(--${PREFIX}-ink);
+    }
+    .${PREFIX}-export-btn {
+      display: inline-flex; align-items: center; gap: .4em; margin: 0; padding: .3rem .6rem;
+      border: 1px solid var(--${PREFIX}-line); border-radius: 6px;
+      background: var(--${PREFIX}-surface); color: var(--${PREFIX}-accent);
+      font: inherit; font-size: .9em; line-height: 1.3; cursor: pointer;
+    }
+    .${PREFIX}-export-btn:hover { background: var(--${PREFIX}-soft); }
+    .${PREFIX}-export-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
     /* Open/Close accordions: ServiceNow's button classes plus the same
     chevron as Show/Hide details, so the two look like one pair.
     */
@@ -790,6 +868,7 @@ Knowledge Blocks, Workspace link, editor style sheet
   // One icon button: a real link with an accessible name and the browser's
   // own tooltip (ServiceNow's bar may clip anything drawn outside it).
   function buildIconButton(entry) {
+    if (entry.run) return buildRunButton(entry, false); // Export buttons.
     const item = document.createElement('a');
     item.className = PREFIX + '-ib ' + PREFIX + '-' + entry.kind;
     item.href = entry.href;
@@ -891,9 +970,13 @@ Knowledge Blocks, Workspace link, editor style sheet
     state.collapsed = collapsed;
     for (const part of state.parts) part.classList.toggle(PREFIX + '-hidden', collapsed);
     if (state.toggle) {
+      const label = collapsed ? 'Show details' : 'Hide details';
       state.toggle.setAttribute('aria-expanded', String(!collapsed));
-      state.toggle.querySelector('.' + PREFIX + '-toggle-text').textContent =
-      collapsed ? 'Show details' : 'Hide details';
+      state.toggle.querySelector('.' + PREFIX + '-toggle-text').textContent = label;
+      // The label is the tooltip and the accessible name as well, because
+      // narrow windows show the icon only (see fitTools()).
+      if (state.toggle.title !== label) state.toggle.title = label;
+      if (state.toggle.getAttribute('aria-label') !== label) state.toggle.setAttribute('aria-label', label);
     }
     if (remember) saveCollapsed(collapsed);
     updateWarning();
@@ -908,7 +991,9 @@ Knowledge Blocks, Workspace link, editor style sheet
     chevron.setAttribute('aria-hidden', 'true');
     const text = document.createElement('span');
     text.className = PREFIX + '-toggle-text';
-    toggle.append(chevron, text);
+    const icon = makeIcon('details');
+    icon.classList.add(PREFIX + '-toggle-icon');
+    toggle.append(chevron, icon, text);
     toggle.addEventListener('click', () => applyCollapsed(!state.collapsed, true));
     return toggle;
   }
@@ -1110,6 +1195,27 @@ Knowledge Blocks, Workspace link, editor style sheet
     // style sheet's spacing instead of overlapping the title.
     const margin = gap >= 8 ? gap + 'px' : '';
     if (dock.style.marginLeft !== margin) dock.style.marginLeft = margin;
+  }
+  // Narrow windows: ServiceNow wraps its own buttons onto a second row when
+  // the bar runs out of width. Our group then keeps its icons only, which
+  // gives back about 250 pixels, usually enough for the buttons to fit on
+  // the bar's own row again.
+  function barWrapped(found) {
+    const button = found.bar.querySelector(FORM_BAR_BUTTON);
+    if (!isRendered(button) || !isRendered(found.title)) return false;
+    return button.getBoundingClientRect().top - found.title.getBoundingClientRect().top > 4;
+  }
+  function fitTools() {
+    if (!CONFIG.COMPACT_TOOLS || !state.record) return;
+    const tools = state.tools;
+    if (!tools || !tools.isConnected || !isRendered(tools)) return;
+    const found = findFormBar(state.record);
+    if (!found) return;
+    // Measured with the labels first, so the group gets them back as soon as
+    // the window is wide enough. Both measurements are taken in the same
+    // frame, so nothing is drawn in between.
+    setClass(tools, PREFIX + '-tools-compact', false);
+    if (barWrapped(found)) setClass(tools, PREFIX + '-tools-compact', true);
   }
   // Moves the Short description row (no frame inside, checked by the caller)
   // and keeps the cursor in its field if it was there.
@@ -1359,7 +1465,9 @@ Knowledge Blocks, Workspace link, editor style sheet
     chevron.setAttribute('aria-hidden', 'true');
     const text = document.createElement('span');
     text.className = PREFIX + '-acc-text';
-    toggle.append(chevron, text);
+    const icon = makeIcon('accordion');
+    icon.classList.add(PREFIX + '-toggle-icon');
+    toggle.append(chevron, icon, text);
     toggle.addEventListener('click', () => {
       // The label says what the click does: with nothing open it opens
       // everything, otherwise it closes everything.
@@ -1447,6 +1555,9 @@ Knowledge Blocks, Workspace link, editor style sheet
       const expanded = String(open > 0);
       if (toggle.getAttribute('aria-expanded') !== expanded) toggle.setAttribute('aria-expanded', expanded);
       if (toggle.title !== label) toggle.title = label;
+      // Narrow windows show the icon only, so the label is also the
+      // accessible name (see fitTools()).
+      if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
       const text = toggle.querySelector('.' + PREFIX + '-acc-text');
       if (text && text.textContent !== label) text.textContent = label;
     }
@@ -1481,6 +1592,357 @@ Knowledge Blocks, Workspace link, editor style sheet
     acc.observer.observe(doc.body, {
       childList: true, subtree: true, attributes: true, attributeFilter: ['open']
     });
+  }
+  // ---- Export the article --------------------------------------------------------
+  // The two exports, in the order they appear. run() returns a message for
+  // the button to show, or a rejected promise when the export failed.
+  const EXPORTS = [{
+    kind: 'docs',
+    icon: 'docs',
+    label: 'Export to Google Docs',
+    text: 'Google Docs',
+    hint: 'Copies the article, then opens a new Google Doc to paste it into',
+    run: exportDocs
+    }, {
+      kind: 'markdown',
+      icon: 'markdown',
+      label: 'Download as Markdown',
+      text: 'Markdown',
+      hint: 'Saves the article as a Markdown (.md) file',
+      run: exportMarkdown
+  }];
+  // One export button: an icon in the grey bar, or an icon and its label in
+  // the Source Code window. The icon briefly becomes a tick (or a warning)
+  // with the result in the tooltip, as the Copy link button does.
+  function buildRunButton(entry, withText) {
+    const button = document.createElement('button');
+    button.type = 'button'; // Never submits the ServiceNow form.
+    button.className = (withText ? PREFIX + '-export-btn' : PREFIX + '-ib') + ' ' + PREFIX + '-' + entry.kind;
+    button.setAttribute('aria-label', entry.label);
+    button.title = entry.hint;
+    button.appendChild(makeIcon(entry.icon));
+    if (withText) {
+      const text = document.createElement('span');
+      text.textContent = entry.text;
+      button.appendChild(text);
+    }
+    let timer = 0;
+    function show(ok, message) {
+      window.clearTimeout(timer);
+      setIcon(button, ok ? 'copied' : 'copyFailed');
+      button.title = message;
+      announce(message);
+      timer = window.setTimeout(() => {
+        setIcon(button, entry.icon);
+        button.title = entry.hint;
+        }, CONFIG.COPIED_FEEDBACK_MS);
+    }
+    button.addEventListener('click', () => {
+      let result;
+      try {
+        result = entry.run();
+      } catch (error) {
+        result = Promise.reject(error);
+      }
+      Promise.resolve(result).then((message) => show(true, message), (error) => {
+        console.warn(LOG_PREFIX + 'Export failed: ' + (error && error.message ? error.message : 'unknown error'));
+        show(false, 'Export failed');
+      });
+    });
+    return button;
+  }
+  // ServiceNow's Source Code window, while it is open: the dialog whose
+  // heading reads "Source Code", and the place its own buttons are in.
+  function sourceDialog() {
+    for (const node of document.querySelectorAll(DIALOG)) {
+      if (!isRendered(node)) continue;
+      const heading = node.querySelector(DIALOG_TITLE);
+      if (!heading || !SOURCE_HEADING.test(heading.textContent)) {
+        // Logged with DEBUG on, so a ServiceNow upgrade that renames the
+        // window can be seen rather than guessed at.
+        if (heading) debug('A dialog is open that is not the Source Code window: "' + heading.textContent.trim() + '".');
+        continue;
+      }
+      const footer = node.querySelector(DIALOG_FOOTER);
+      // Without a footer the buttons go under the heading, where they are
+      // still in view; nothing is added if neither can be identified.
+      return footer ? { host: footer, first: true } : { host: heading.parentElement, first: false };
+    }
+    return null;
+  }
+  // The same two exports inside the Source Code window, to the left of its
+  // own Cancel and Save. Added again each time the window is opened (the
+  // page observer answers its appearance with a check).
+  function ensureSourceExport() {
+    if (!CONFIG.EXPORT_BUTTONS) return;
+    const found = sourceDialog();
+    if (!found || !found.host || found.host.querySelector('.' + PREFIX + '-export')) return;
+    const group = document.createElement('div');
+    group.className = PREFIX + '-export';
+    for (const entry of EXPORTS) group.appendChild(buildRunButton(entry, true));
+    if (found.first) found.host.insertBefore(group, found.host.firstChild);
+    else found.host.appendChild(group);
+  }
+  // ---- What is exported ----------------------------------------------------------
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function exportName(title) {
+    const safe = String(title || '').replace(UNSAFE_IN_NAME, '-')
+    .replace(/-{2,}/g, '-').replace(/^[\s-]+|[\s-]+$/g, '');
+    return (safe || 'article').slice(0, 120);
+  }
+  // A copy of the article as it is in the editor now, cleaned up. Returns
+  // null while the editor is still being built.
+  function exportSource() {
+    const doc = editorDocument();
+    if (!doc || !state.record) return null;
+    const body = doc.body.cloneNode(true);
+    cleanExport(body);
+    const title = titleText(state.record);
+    return { body, title, name: exportName(title) };
+  }
+  // ServiceNow's and TinyMCE's working markup is not part of the article:
+  // the editor's placeholders are dropped, and its data-mce-* attributes and
+  // mce-* classes are removed, so the export holds the article only.
+  function cleanExport(root) {
+    for (const node of root.querySelectorAll('[data-mce-bogus], .mce-offscreen-selection, #mce_marker, script, style')) {
+      node.remove();
+    }
+    for (const node of root.querySelectorAll('*')) {
+      for (const name of Array.prototype.slice.call(node.getAttributeNames())) {
+        if (name.indexOf('data-mce-') === 0 || name === 'contenteditable' || name === 'spellcheck') {
+          node.removeAttribute(name);
+        }
+      }
+      if (!node.hasAttribute('class')) continue;
+      // Read and written as an attribute: an <svg> in the article has no
+      // writable className.
+      const kept = String(node.getAttribute('class') || '').split(/\s+/)
+      .filter((name) => name && name.indexOf('mce-') !== 0);
+      if (kept.length) node.setAttribute('class', kept.join(' '));
+      else node.removeAttribute('class');
+    }
+    if (CONFIG.EXPORT_FLATTEN_ACCORDIONS) flattenAccordions(root);
+  }
+  // Accordions have no equivalent in Google Docs or Markdown: the title
+  // becomes a line in bold and the contents follow it, so nothing is hidden
+  // in the export. Innermost first, so nested accordions keep their order.
+  function flattenAccordions(root) {
+    const items = Array.prototype.slice.call(root.querySelectorAll(ACCORDIONS)).reverse();
+    for (const item of items) {
+      const parent = item.parentNode;
+      if (!parent) continue;
+      const summary = item.querySelector('summary');
+      if (summary) {
+        const line = root.ownerDocument.createElement('p');
+        const strong = root.ownerDocument.createElement('strong');
+        while (summary.firstChild) strong.appendChild(summary.firstChild);
+        line.appendChild(strong);
+        parent.insertBefore(line, item);
+        summary.remove();
+      }
+      while (item.firstChild) parent.insertBefore(item.firstChild, item);
+      item.remove();
+    }
+  }
+  // The first lines of an export: the title, then the article's address.
+  function exportHeading(source, markdown) {
+    if (!CONFIG.EXPORT_SOURCE_LINE) return [];
+    const lines = [markdown ? '# ' + source.title : '<h1>' + escapeHtml(source.title) + '</h1>'];
+    const number = state.record && state.record.number;
+    if (number) {
+      const url = articleUrl(number);
+      lines.push(markdown ? 'Source: ' + url : '<p><a href="' + escapeHtml(url) + '">' + escapeHtml(url) + '</a></p>');
+    }
+    return lines;
+  }
+  function exportHtml(source) {
+    const body = exportHeading(source, false).join('\n') + '\n' + source.body.innerHTML;
+    return {
+      // For the clipboard: Google Docs reads the body of what it is given.
+      clipboard: '<html><body>' + body + '</body></html>',
+      // For the file: a whole page, so a browser or Google Drive opens it
+      // with the right character set and title.
+      file: '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>' +
+      escapeHtml(source.title) + '</title>\n</head>\n<body>\n' + body + '\n</body>\n</html>\n',
+      text: source.body.textContent
+    };
+  }
+  // ---- Markdown ------------------------------------------------------------------
+  // Only the elements the knowledge articles use are translated; anything
+  // else contributes its text, so nothing is ever lost silently.
+  // What belongs on one line: emphasis, links, images and plain text. Lists,
+  // tables and the other blocks are left to mdBlocks().
+  function mdInline(node) {
+    let out = '';
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) {
+        out += child.nodeValue.replace(/\s+/g, ' ');
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const tag = child.tagName;
+      if (MD_BLOCKS.test(tag)) continue; // Handled as a block of its own.
+      if (tag === 'BR') {
+        out += '  \n';
+        continue;
+      }
+      if (tag === 'IMG') {
+        out += '![' + (child.getAttribute('alt') || 'image') + '](' + (child.getAttribute('src') || '') + ')';
+        continue;
+      }
+      const inner = mdInline(child);
+      if (tag === 'A') {
+        const href = child.getAttribute('href') || '';
+        out += href ? wrapMd(inner, '[', '](' + href + ')') : inner;
+      } else if (tag === 'STRONG' || tag === 'B') {
+        out += wrapMd(inner, '**', '**');
+      } else if (tag === 'EM' || tag === 'I') {
+        out += wrapMd(inner, '*', '*');
+      } else if (tag === 'CODE' || tag === 'KBD' || tag === 'SAMP') {
+        out += wrapMd(inner, '`', '`');
+      } else {
+        out += inner;
+      }
+    }
+    return out;
+  }
+  // Marks have to sit against the words, so any spaces around the text stay
+  // outside them; empty elements add nothing.
+  function wrapMd(inner, before, after) {
+    const parts = inner.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    if (!parts || !parts[2]) return inner;
+    return parts[1] + before + parts[2] + after + parts[3];
+  }
+  function mdList(list, depth) {
+    const ordered = list.tagName === 'OL';
+    const pad = '  '.repeat(depth);
+    let index = Number(list.getAttribute('start')) || 1;
+    const lines = [];
+    for (const item of list.children) {
+      if (item.tagName !== 'LI') continue;
+      const marker = ordered ? (index++) + '. ' : '- ';
+      const text = mdInline(item).trim().replace(/\n/g, '\n' + pad + '  ');
+      lines.push(pad + marker + text);
+      // A list or a table inside the item, indented under it.
+      for (const nested of item.children) {
+        if (nested.tagName === 'UL' || nested.tagName === 'OL') lines.push(...mdList(nested, depth + 1));
+        else if (nested.tagName === 'TABLE') lines.push(indentMd(mdTable(nested), '  '.repeat(depth + 1)));
+      }
+    }
+    return lines;
+  }
+  function indentMd(text, pad) {
+    return text.split('\n').map((line) => pad + line).join('\n');
+  }
+  // A table as GitHub writes them: the first row is the heading. Cell text
+  // is kept on one line, and any pipe in it is escaped.
+  function mdTable(table) {
+    const rows = Array.prototype.slice.call(table.querySelectorAll('tr'));
+    if (!rows.length) return '';
+    const cells = (row) => Array.prototype.slice.call(row.children)
+    .map((cell) => mdInline(cell).replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|').trim());
+    const head = cells(rows[0]);
+    const lines = ['| ' + head.join(' | ') + ' |', '| ' + head.map(() => '---').join(' | ') + ' |'];
+    for (const row of rows.slice(1)) lines.push('| ' + cells(row).join(' | ') + ' |');
+    return lines.join('\n');
+  }
+  function mdBlocks(node, out) {
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) {
+        const text = child.nodeValue.replace(/\s+/g, ' ').trim();
+        if (text) out.push(text);
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const tag = child.tagName;
+      if (/^H[1-6]$/.test(tag)) {
+        const text = mdInline(child).trim();
+        if (text) out.push('#'.repeat(Number(tag.charAt(1))) + ' ' + text);
+      } else if (tag === 'UL' || tag === 'OL') {
+        const lines = mdList(child, 0);
+        if (lines.length) out.push(lines.join('\n'));
+      } else if (tag === 'TABLE') {
+        const table = mdTable(child);
+        if (table) out.push(table);
+      } else if (tag === 'PRE') {
+        out.push('```\n' + child.textContent.replace(/\s+$/, '') + '\n```');
+      } else if (tag === 'BLOCKQUOTE') {
+        const inner = [];
+        mdBlocks(child, inner);
+        if (inner.length) out.push(indentMd(inner.join('\n\n'), '> '));
+      } else if (tag === 'HR') {
+        out.push('---');
+      } else if (tag === 'BR' || tag === 'SCRIPT' || tag === 'STYLE') {
+        continue;
+      } else if (MD_CONTAINERS.test(tag)) {
+        mdBlocks(child, out); // Its children are the blocks.
+      } else {
+        const text = mdInline(child).trim(); // A paragraph, or anything else.
+        if (text) out.push(text);
+      }
+    }
+  }
+  function exportMarkdownText(source) {
+    const blocks = exportHeading(source, true);
+    mdBlocks(source.body, blocks);
+    return blocks.join('\n\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  }
+  // ---- Handing the export over ---------------------------------------------------
+  // Tampermonkey's clipboard needs no page focus or permission, which the
+  // standard API does (the editor is a frame, so the page often has neither);
+  // the standard API is the fallback.
+  function copyHtml(html, text) {
+    try {
+      if (typeof GM_setClipboard === 'function') {
+        GM_setClipboard(html, { type: 'html', mimetype: 'text/html' });
+        return Promise.resolve();
+      }
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      return navigator.clipboard.write([new window.ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' })
+      })]);
+    }
+    return Promise.reject(new Error('No clipboard API available'));
+  }
+  // Hands a file to the browser's own download, which asks the user where it
+  // goes. Nothing is uploaded anywhere.
+  function download(name, type, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: type + ';charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.className = PREFIX + '-hidden';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  function exportDocs() {
+    const source = exportSource();
+    if (!source) return Promise.reject(new Error('The editor is not ready yet'));
+    const html = exportHtml(source);
+    return copyHtml(html.clipboard, html.text).then(() => {
+      if (typeof GM_openInTab === 'function') GM_openInTab(CONFIG.GOOGLE_DOC_NEW_URL, { active: true });
+      else window.open(CONFIG.GOOGLE_DOC_NEW_URL, '_blank', 'noopener');
+      return 'Article copied; paste it into the new Google Doc';
+    }, () => {
+      // The clipboard was refused: the same article as a file instead, which
+      // Google Drive opens with Google Docs.
+      download(source.name + '.html', 'text/html', html.file);
+      return 'Saved as HTML; in Drive, open it with Google Docs';
+    });
+  }
+  function exportMarkdown() {
+    const source = exportSource();
+    if (!source) return Promise.reject(new Error('The editor is not ready yet'));
+    download(source.name + '.md', 'text/markdown', exportMarkdownText(source));
+    return Promise.resolve('Saved as ' + source.name + '.md');
   }
   // ---- Original script features ----------------------------------------------
   // The form usually sits in ServiceNow's navigation frame; the tab title
@@ -1852,6 +2314,7 @@ Knowledge Blocks, Workspace link, editor style sheet
     updateStatus();
     alignHeader();
     matchFieldFont();
+    fitTools();
     alignDock();
     placeFiles();
     ensureEditorStylesheet(record);
@@ -1860,6 +2323,7 @@ Knowledge Blocks, Workspace link, editor style sheet
     watchAccordions();
     restoreAccordions();
     updateAccordions();
+    ensureSourceExport();
     prepareResizeHandle();
     fitEditor();
     fixCheckoutLabel();
