@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better KB editor
 // @namespace    local.servicenow.better-kb-form
-// @version      0.15.0
+// @version      0.16.0
 // @description  Sticky shortcuts and editor toolbar, accordion controls, export to Google Docs or Markdown, collapsible attachment list and details, full-length editor.
 // @author       Miche (based on Destination LPS KB form by Lucas Vieites)
 // @homepageURL  https://github.com/Miche-Miche-Miche/Better-KB-editor
@@ -45,6 +45,11 @@ Source Code window: Google Docs (the article is copied as rich text and a
 new, empty document opens to paste it into), Markdown (the article is saved
 as a .md file) and Copy HTML (the article's own markup, for pasting
 anywhere). All three export the article as it is in the editor.
+- The Google Docs and Markdown exports mark where each accordion and each
+quote starts and ends, so nothing is hidden and nothing is mistaken for
+plain text: a line in bold, highlighted fluorescent green, before and
+after. A heading inside an accordion's title stays a heading, so the
+document's outline still lists the section.
 - The Google Docs export carries structure only - headings, lists, tables,
 bold, links - and no ServiceNow fonts, sizes or colours, so the text takes
 the Google document's own default styles. Google Docs writes its own
@@ -67,6 +72,7 @@ otherwise its shortcut icons appear as well.
 Maintainers: keep this note and the changelog up to date.
 */
 /** ChangeLog (newest first):
+v0.16.0: Exports mark where each accordion and quote starts and ends, highlighted
 v0.15.0: Google Docs export keeps the document's own heading sizes and colours
 v0.14.0: Google Docs export drops ServiceNow's formatting; Copy HTML button; one outline around the export buttons
 v0.13.0: Export to Google Docs or Markdown; icon-only bar buttons in narrow windows
@@ -195,6 +201,22 @@ Knowledge Blocks, Workspace link, editor style sheet
       h5: 'font-size: 11pt; color: #003580',
       h6: 'font-size: 10pt'
     },
+    // Accordions and quotes lose their outline once they are part of a
+    // document, so each one is given a line before and after it saying where
+    // it starts and ends, in bold and highlighted, which is easy to find and
+    // to delete once the text has been read. The accordion lines carry its
+    // title. Set either to false to leave that kind unmarked, or the colour
+    // to '' for bold without a highlight.
+    EXPORT_MARK_ACCORDIONS: true,
+    EXPORT_MARK_QUOTES: true,
+    EXPORT_MARK_COLOUR: '#00ff00',
+    // The words on those lines. The accordion's title follows its own two.
+    EXPORT_MARK_WORDS: {
+      accordionStart: 'Accordion: ',
+      accordionEnd: 'End of accordion: ',
+      quoteStart: 'Quote',
+      quoteEnd: 'End of quote'
+    },
     // Google Docs applies the formatting it is given, so ServiceNow's fonts,
     // sizes and colours would arrive with the text and override the
     // document's styles. With this on, the Google Docs export carries
@@ -286,15 +308,19 @@ Knowledge Blocks, Workspace link, editor style sheet
   const SOURCE_HEADING = /source\s*code/i;
   // Characters a file name cannot hold on Windows or macOS.
   const UNSAFE_IN_NAME = /[\\/:*?"<>|]+/g;
+  // Marks a line added by the export, so paintMarkers() can find it again
+  // after the formatting has been stripped. Removed before the export ends.
+  const MARK_ATTRIBUTE = 'data-bkbf-mark';
   // The only attributes worth keeping when the formatting is stripped for
   // Google Docs: everything else only described how it looked.
   const KEEP_ATTRIBUTES = {
-    A: ['href'], IMG: ['src', 'alt'], OL: ['start'],
+    A: ['href'], IMG: ['src', 'alt'], OL: ['start'], P: [MARK_ATTRIBUTE],
     TD: ['colspan', 'rowspan'], TH: ['colspan', 'rowspan']
   };
   // Markdown: the containers whose contents are blocks of their own, and the
   // elements handled as blocks rather than as part of a line.
   const HEADINGS = 'h1, h2, h3, h4, h5, h6';
+  const QUOTES = 'blockquote';
   const MD_CONTAINERS = /^(DIV|SECTION|ARTICLE|MAIN|ASIDE|HEADER|FOOTER|FIGURE|DD|DT|DL)$/;
   const MD_BLOCKS = /^(UL|OL|TABLE|PRE|BLOCKQUOTE)$/;
   // TinyMCE's accordions in the article are <details class="mce-accordion">
@@ -1775,7 +1801,9 @@ Knowledge Blocks, Workspace link, editor style sheet
     const body = doc.body.cloneNode(true);
     cleanExport(body);
     if (options && options.flatten && CONFIG.EXPORT_FLATTEN_ACCORDIONS) flattenAccordions(body);
+    if (options && options.flatten && CONFIG.EXPORT_MARK_QUOTES) markQuotes(body);
     if (options && options.plain && CONFIG.EXPORT_PLAIN_FOR_DOCS) stripFormatting(body);
+    paintMarkers(body); // Last: the strip above would take the colour off.
     const title = titleText(state.record);
     return { body, title, name: exportName(title), plain: !!(options && options.plain) };
   }
@@ -1843,21 +1871,68 @@ Knowledge Blocks, Workspace link, editor style sheet
   // becomes a line in bold and the contents follow it, so nothing is hidden
   // in the export. Innermost first, so nested accordions keep their order.
   function flattenAccordions(root) {
+    const words = CONFIG.EXPORT_MARK_WORDS || {};
+    const mark = CONFIG.EXPORT_MARK_ACCORDIONS;
     const items = Array.prototype.slice.call(root.querySelectorAll(ACCORDIONS)).reverse();
     for (const item of items) {
       const parent = item.parentNode;
       if (!parent) continue;
       const summary = item.querySelector('summary');
+      const title = summary ? summary.textContent.replace(/\s+/g, ' ').trim() : '';
+      if (mark) parent.insertBefore(markerLine(root, (words.accordionStart || '') + title), item);
       if (summary) {
-        const line = root.ownerDocument.createElement('p');
-        const strong = root.ownerDocument.createElement('strong');
-        while (summary.firstChild) strong.appendChild(summary.firstChild);
-        line.appendChild(strong);
-        parent.insertBefore(line, item);
+        // A heading inside the title is the article's own heading: it stays
+        // a heading, so the document's outline still lists the section.
+        // Anything else becomes a line in bold.
+        const heading = summary.querySelector(HEADINGS);
+        if (heading) {
+          parent.insertBefore(heading, item);
+        } else {
+          const line = root.ownerDocument.createElement('p');
+          const strong = root.ownerDocument.createElement('strong');
+          while (summary.firstChild) strong.appendChild(summary.firstChild);
+          line.appendChild(strong);
+          parent.insertBefore(line, item);
+        }
         summary.remove();
       }
       while (item.firstChild) parent.insertBefore(item.firstChild, item);
+      if (mark) parent.insertBefore(markerLine(root, (words.accordionEnd || '') + title), item);
       item.remove();
+    }
+  }
+  // A quote keeps its own indent in a document, which is easy to miss: the
+  // same two lines say where it starts and ends.
+  function markQuotes(root) {
+    const words = CONFIG.EXPORT_MARK_WORDS || {};
+    for (const quote of Array.prototype.slice.call(root.querySelectorAll(QUOTES))) {
+      const parent = quote.parentNode;
+      if (!parent) continue;
+      parent.insertBefore(markerLine(root, words.quoteStart || 'Quote'), quote);
+      parent.insertBefore(markerLine(root, words.quoteEnd || 'End of quote'), quote.nextSibling);
+    }
+  }
+  // One marker line, in bold. The highlight is added at the end of the
+  // export (see paintMarkers), because stripping the formatting for Google
+  // Docs would otherwise take the colour off again.
+  function markerLine(root, text) {
+    const line = root.ownerDocument.createElement('p');
+    line.setAttribute(MARK_ATTRIBUTE, '1');
+    const strong = root.ownerDocument.createElement('strong');
+    strong.textContent = text;
+    line.appendChild(strong);
+    return line;
+  }
+  // Gives each marker line its highlight and takes the attribute that found
+  // it back off, so the export holds nothing of this script's own.
+  function paintMarkers(root) {
+    for (const line of root.querySelectorAll('p[' + MARK_ATTRIBUTE + ']')) {
+      line.removeAttribute(MARK_ATTRIBUTE);
+      if (!CONFIG.EXPORT_MARK_COLOUR) continue;
+      const span = root.ownerDocument.createElement('span');
+      span.setAttribute('style', 'background-color: ' + CONFIG.EXPORT_MARK_COLOUR);
+      while (line.firstChild) span.appendChild(line.firstChild);
+      line.appendChild(span);
     }
   }
   // The first lines of an export: the title, then the article's address.
