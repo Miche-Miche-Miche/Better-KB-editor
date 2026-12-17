@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better KB editor
 // @namespace    local.servicenow.better-kb-form
-// @version      0.13.0
+// @version      0.14.0
 // @description  Sticky shortcuts and editor toolbar, accordion controls, export to Google Docs or Markdown, collapsible attachment list and details, full-length editor.
 // @author       Miche (based on Destination LPS KB form by Lucas Vieites)
 // @homepageURL  https://github.com/Miche-Miche-Miche/Better-KB-editor
@@ -40,10 +40,14 @@ click does, and the browser remembers the last choice.
 - While an accordion is left open, ServiceNow's Publish button is replaced
 by "Close all accordions and publish", which closes them all and then
 runs ServiceNow's own Publish. With none open, Publish is untouched.
-- Two export buttons, in the grey bar's icon group and in ServiceNow's
+- Three export buttons, in the grey bar's icon group and in ServiceNow's
 Source Code window: Google Docs (the article is copied as rich text and a
-new, empty document opens to paste it into) and Markdown (the article is
-saved as a .md file). Both export the article as it is in the editor.
+new, empty document opens to paste it into), Markdown (the article is saved
+as a .md file) and Copy HTML (the article's own markup, for pasting
+anywhere). All three export the article as it is in the editor.
+- The Google Docs export carries structure only - headings, lists, tables,
+bold, links - and no ServiceNow fonts, sizes or colours, so the text takes
+the Google document's own default styles.
 - In narrow windows the grey bar shows Show/Hide details and Open/Close
 accordions as icons only, so ServiceNow's own buttons keep their row.
 - Tab title "KBnumber - Title", the Check out label and the editor style sheet
@@ -60,6 +64,7 @@ otherwise its shortcut icons appear as well.
 Maintainers: keep this note and the changelog up to date.
 */
 /** ChangeLog (newest first):
+v0.14.0: Google Docs export drops ServiceNow's formatting; Copy HTML button; one outline around the export buttons
 v0.13.0: Export to Google Docs or Markdown; icon-only bar buttons in narrow windows
 v0.12.0: Open/Close accordions in the grey bar; Publish closes open accordions first
 v0.11.0: Attachment list opens and closes with Show/Hide; closed by default; choice remembered
@@ -160,7 +165,22 @@ Knowledge Blocks, Workspace link, editor style sheet
     // text and opens a new, empty document to paste it into. If the browser
     // refuses the clipboard, the same article is saved as an .html file,
     // which Google Drive opens with Google Docs.
+    // A paste cannot change the page setup or the default styles of the
+    // document it lands in: those belong to the document. Google Docs keeps
+    // both as defaults for new documents (File > Page setup > Pageless > Set
+    // as default, and Format > Paragraph styles > Options > Save as my
+    // default styles). To start from a document that is already set up
+    // instead, put its own address here with /copy at the end, for example
+    // https://docs.google.com/document/d/FILE_ID/copy, and the button opens
+    // a copy of it to paste into.
     GOOGLE_DOC_NEW_URL: 'https://docs.google.com/document/create',
+    // Google Docs applies the formatting it is given, so ServiceNow's fonts,
+    // sizes and colours would arrive with the text and override the
+    // document's styles. With this on, the Google Docs export carries
+    // structure only: headings, lists, tables, bold, links. Set to false to
+    // paste the article exactly as ServiceNow styles it. Copy HTML always
+    // copies the article's own markup, untouched.
+    EXPORT_PLAIN_FOR_DOCS: true,
     // Accordions have no equivalent in Google Docs or Markdown: each one
     // becomes its title in bold followed by its contents, so nothing is
     // hidden in the export. Set to false to keep the <details> markup.
@@ -245,6 +265,12 @@ Knowledge Blocks, Workspace link, editor style sheet
   const SOURCE_HEADING = /source\s*code/i;
   // Characters a file name cannot hold on Windows or macOS.
   const UNSAFE_IN_NAME = /[\\/:*?"<>|]+/g;
+  // The only attributes worth keeping when the formatting is stripped for
+  // Google Docs: everything else only described how it looked.
+  const KEEP_ATTRIBUTES = {
+    A: ['href'], IMG: ['src', 'alt'], OL: ['start'],
+    TD: ['colspan', 'rowspan'], TH: ['colspan', 'rowspan']
+  };
   // Markdown: the containers whose contents are blocks of their own, and the
   // elements handled as blocks rather than as part of a line.
   const MD_CONTAINERS = /^(DIV|SECTION|ARTICLE|MAIN|ASIDE|HEADER|FOOTER|FIGURE|DD|DT|DL)$/;
@@ -273,6 +299,8 @@ Knowledge Blocks, Workspace link, editor style sheet
     // Show/Hide details and Open/Close accordions, for the icon-only bar.
     details: [['path', { d: 'M4 7h16M4 12h16M4 17h10' }]],
     accordion: [['rect', { x: 3, y: 4, width: 18, height: 5, rx: 1 }], ['rect', { x: 3, y: 12, width: 18, height: 5, rx: 1 }], ['path', { d: 'M3 20h18' }]],
+    // Angle brackets, for Copy HTML.
+    code: [['path', { d: 'M9 7l-5 5 5 5M15 7l5 5-5 5' }]],
     // A page with text lines (Google Docs) and the Markdown mark.
     docs: [['path', { d: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z' }], ['path', { d: 'M14 3v5h5M9 13h6M9 17h6' }]],
     markdown: [['rect', { x: 2, y: 5, width: 20, height: 14, rx: 2 }], ['path', { d: 'M6 15.5V9l2.5 3L11 9v6.5' }], ['path', { d: 'M15 9v4.5M13 12.5l2 2.5 2-2.5' }]],
@@ -700,18 +728,34 @@ Knowledge Blocks, Workspace link, editor style sheet
       padding: 0 !important; min-width: 0 !important;
     }
     .${PREFIX}-tools-compact .${PREFIX}-toggle .${PREFIX}-svg { width: 17px; height: 17px; }
+    /* An export button in the grey bar's icon group is a <button>, which
+    ServiceNow and the browser would give an outline and a background of its
+    own; they are taken off, so the group's own outline is the only one and
+    every item in it looks the same. !important because ServiceNow styles the
+    buttons in its bars.
+    */
+    button.${PREFIX}-ib {
+      -webkit-appearance: none; appearance: none;
+      border: 0 !important; background: none !important; box-shadow: none !important;
+      padding: 0 !important; margin: 0 !important; font: inherit;
+    }
+    button.${PREFIX}-ib:hover, button.${PREFIX}-ib:focus-visible {
+      background: var(--${PREFIX}-soft) !important;
+    }
     /* Export buttons in ServiceNow's Source Code window, at the left of its
-    own Cancel/Save (the window's footer is a flex row; margin-right keeps
-    them apart when it is).
+    own Cancel/Save (its footer is a flex row; the margin keeps them apart
+    when it is). One outline around the group, as in the grey bar, and none
+    around the buttons inside it.
     */
     .${PREFIX}-export {
-      display: inline-flex; align-items: center; gap: .4rem;
-      margin: 0 auto 0 0; color: var(--${PREFIX}-ink);
+      display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+      margin: 0 auto 0 0; border: 1px solid var(--${PREFIX}-line); border-radius: 8px;
+      background: var(--${PREFIX}-surface); color: var(--${PREFIX}-ink);
     }
     .${PREFIX}-export-btn {
-      display: inline-flex; align-items: center; gap: .4em; margin: 0; padding: .3rem .6rem;
-      border: 1px solid var(--${PREFIX}-line); border-radius: 6px;
-      background: var(--${PREFIX}-surface); color: var(--${PREFIX}-accent);
+      -webkit-appearance: none; appearance: none;
+      display: inline-flex; align-items: center; gap: .4em; margin: 0; padding: .25rem .5rem;
+      border: 0; border-radius: 6px; background: none; color: var(--${PREFIX}-accent);
       font: inherit; font-size: .9em; line-height: 1.3; cursor: pointer;
     }
     .${PREFIX}-export-btn:hover { background: var(--${PREFIX}-soft); }
@@ -1610,6 +1654,13 @@ Knowledge Blocks, Workspace link, editor style sheet
       text: 'Markdown',
       hint: 'Saves the article as a Markdown (.md) file',
       run: exportMarkdown
+    }, {
+      kind: 'html',
+      icon: 'code',
+      label: 'Copy the article HTML',
+      text: 'Copy HTML',
+      hint: "Copies the article's own HTML, ready to paste anywhere",
+      run: exportCopyHtml
   }];
   // One export button: an icon in the grey bar, or an icon and its label in
   // the Source Code window. The icon briefly becomes a tick (or a warning)
@@ -1692,13 +1743,17 @@ Knowledge Blocks, Workspace link, editor style sheet
     .replace(/-{2,}/g, '-').replace(/^[\s-]+|[\s-]+$/g, '');
     return (safe || 'article').slice(0, 120);
   }
-  // A copy of the article as it is in the editor now, cleaned up. Returns
-  // null while the editor is still being built.
-  function exportSource() {
+  // A copy of the article as it is in the editor now, with the editor's own
+  // working markup taken out. flatten opens up the accordions, and plain
+  // drops the formatting as well (see each export below). Returns null while
+  // the editor is still being built.
+  function exportSource(options) {
     const doc = editorDocument();
     if (!doc || !state.record) return null;
     const body = doc.body.cloneNode(true);
     cleanExport(body);
+    if (options && options.flatten && CONFIG.EXPORT_FLATTEN_ACCORDIONS) flattenAccordions(body);
+    if (options && options.plain && CONFIG.EXPORT_PLAIN_FOR_DOCS) stripFormatting(body);
     const title = titleText(state.record);
     return { body, title, name: exportName(title) };
   }
@@ -1723,7 +1778,28 @@ Knowledge Blocks, Workspace link, editor style sheet
       if (kept.length) node.setAttribute('class', kept.join(' '));
       else node.removeAttribute('class');
     }
-    if (CONFIG.EXPORT_FLATTEN_ACCORDIONS) flattenAccordions(root);
+  }
+  // Google Docs applies whatever formatting it is given, so ServiceNow's
+  // fonts, sizes and colours have to go: what is left is the structure
+  // (headings, lists, tables, bold, links), which Google Docs then shows in
+  // the document's own default styles.
+  function stripFormatting(root) {
+    for (const node of Array.prototype.slice.call(root.querySelectorAll('*'))) {
+      const keep = KEEP_ATTRIBUTES[node.tagName] || [];
+      for (const name of Array.prototype.slice.call(node.getAttributeNames())) {
+        if (keep.indexOf(name) < 0) node.removeAttribute(name);
+      }
+      // A span or a font tag was only there to carry the formatting that has
+      // just gone: its words belong to the line around it.
+      if (node.tagName === 'SPAN' || node.tagName === 'FONT') unwrap(node);
+    }
+  }
+  // Puts a node's contents in its place and drops the node itself.
+  function unwrap(node) {
+    const parent = node.parentNode;
+    if (!parent) return;
+    while (node.firstChild) parent.insertBefore(node.firstChild, node);
+    node.remove();
   }
   // Accordions have no equivalent in Google Docs or Markdown: the title
   // becomes a line in bold and the contents follow it, so nothing is hidden
@@ -1924,7 +2000,7 @@ Knowledge Blocks, Workspace link, editor style sheet
     window.setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
   function exportDocs() {
-    const source = exportSource();
+    const source = exportSource({ flatten: true, plain: true });
     if (!source) return Promise.reject(new Error('The editor is not ready yet'));
     const html = exportHtml(source);
     return copyHtml(html.clipboard, html.text).then(() => {
@@ -1939,10 +2015,17 @@ Knowledge Blocks, Workspace link, editor style sheet
     });
   }
   function exportMarkdown() {
-    const source = exportSource();
+    const source = exportSource({ flatten: true });
     if (!source) return Promise.reject(new Error('The editor is not ready yet'));
     download(source.name + '.md', 'text/markdown', exportMarkdownText(source));
     return Promise.resolve('Saved as ' + source.name + '.md');
+  }
+  // The article's own markup, as it is written: accordions and formatting
+  // are left alone, so what is copied can be pasted back or read as HTML.
+  function exportCopyHtml() {
+    const source = exportSource({});
+    if (!source) return Promise.reject(new Error('The editor is not ready yet'));
+    return copyText(source.body.innerHTML).then(() => 'Article HTML copied');
   }
   // ---- Original script features ----------------------------------------------
   // The form usually sits in ServiceNow's navigation frame; the tab title
