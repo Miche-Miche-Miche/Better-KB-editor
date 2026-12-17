@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better KB editor
 // @namespace    local.servicenow.better-kb-form
-// @version      0.14.0
+// @version      0.15.0
 // @description  Sticky shortcuts and editor toolbar, accordion controls, export to Google Docs or Markdown, collapsible attachment list and details, full-length editor.
 // @author       Miche (based on Destination LPS KB form by Lucas Vieites)
 // @homepageURL  https://github.com/Miche-Miche-Miche/Better-KB-editor
@@ -47,7 +47,10 @@ as a .md file) and Copy HTML (the article's own markup, for pasting
 anywhere). All three export the article as it is in the editor.
 - The Google Docs export carries structure only - headings, lists, tables,
 bold, links - and no ServiceNow fonts, sizes or colours, so the text takes
-the Google document's own default styles.
+the Google document's own default styles. Google Docs writes its own
+heading sizes and colours over a document's styles when HTML is pasted
+into it, so the export gives it the sizes and colours in DOCS_HEADINGS
+instead (see the configuration).
 - In narrow windows the grey bar shows Show/Hide details and Open/Close
 accordions as icons only, so ServiceNow's own buttons keep their row.
 - Tab title "KBnumber - Title", the Check out label and the editor style sheet
@@ -64,6 +67,7 @@ otherwise its shortcut icons appear as well.
 Maintainers: keep this note and the changelog up to date.
 */
 /** ChangeLog (newest first):
+v0.15.0: Google Docs export keeps the document's own heading sizes and colours
 v0.14.0: Google Docs export drops ServiceNow's formatting; Copy HTML button; one outline around the export buttons
 v0.13.0: Export to Google Docs or Markdown; icon-only bar buttons in narrow windows
 v0.12.0: Open/Close accordions in the grey bar; Publish closes open accordions first
@@ -174,6 +178,23 @@ Knowledge Blocks, Workspace link, editor style sheet
     // https://docs.google.com/document/d/FILE_ID/copy, and the button opens
     // a copy of it to paste into.
     GOOGLE_DOC_NEW_URL: 'https://docs.google.com/document/create',
+    // Pasting HTML into Google Docs is resolved into explicit formatting, so
+    // a heading arrives at the browser's own size and colour (23pt grey for
+    // the first level) and covers the ones the document's styles define.
+    // These are given to the headings instead, so they arrive looking like
+    // the document's own styles. They are the default styles of the Google
+    // account this script is used with, read from one of its documents: if
+    // those default styles change, change these to match. Only size and
+    // colour; Google Docs takes the font and the bold from the document's
+    // own styles on its own. Set to null to leave it to Google Docs.
+    DOCS_HEADINGS: {
+      h1: 'font-size: 20pt; color: #003580',
+      h2: 'font-size: 16pt; color: #006ce4',
+      h3: 'font-size: 14pt; color: #003580',
+      h4: 'font-size: 12pt; color: #006ce4',
+      h5: 'font-size: 11pt; color: #003580',
+      h6: 'font-size: 10pt'
+    },
     // Google Docs applies the formatting it is given, so ServiceNow's fonts,
     // sizes and colours would arrive with the text and override the
     // document's styles. With this on, the Google Docs export carries
@@ -273,6 +294,7 @@ Knowledge Blocks, Workspace link, editor style sheet
   };
   // Markdown: the containers whose contents are blocks of their own, and the
   // elements handled as blocks rather than as part of a line.
+  const HEADINGS = 'h1, h2, h3, h4, h5, h6';
   const MD_CONTAINERS = /^(DIV|SECTION|ARTICLE|MAIN|ASIDE|HEADER|FOOTER|FIGURE|DD|DT|DL)$/;
   const MD_BLOCKS = /^(UL|OL|TABLE|PRE|BLOCKQUOTE)$/;
   // TinyMCE's accordions in the article are <details class="mce-accordion">
@@ -1755,7 +1777,7 @@ Knowledge Blocks, Workspace link, editor style sheet
     if (options && options.flatten && CONFIG.EXPORT_FLATTEN_ACCORDIONS) flattenAccordions(body);
     if (options && options.plain && CONFIG.EXPORT_PLAIN_FOR_DOCS) stripFormatting(body);
     const title = titleText(state.record);
-    return { body, title, name: exportName(title) };
+    return { body, title, name: exportName(title), plain: !!(options && options.plain) };
   }
   // ServiceNow's and TinyMCE's working markup is not part of the article:
   // the editor's placeholders are dropped, and its data-mce-* attributes and
@@ -1793,6 +1815,22 @@ Knowledge Blocks, Workspace link, editor style sheet
       // just gone: its words belong to the line around it.
       if (node.tagName === 'SPAN' || node.tagName === 'FONT') unwrap(node);
     }
+    applyDocsHeadings(root);
+  }
+  // The one piece of formatting the Google Docs export does keep: see
+  // CONFIG.DOCS_HEADINGS for why a heading has to carry its size and colour.
+  function applyDocsHeadings(root) {
+    if (!CONFIG.DOCS_HEADINGS) return;
+    for (const node of root.querySelectorAll(HEADINGS)) {
+      const style = CONFIG.DOCS_HEADINGS[node.tagName.toLowerCase()];
+      if (style) node.setAttribute('style', style);
+    }
+  }
+  // The style for one heading level, as an attribute, or '' when there is
+  // none: used for the title line the export adds itself.
+  function docsHeadingStyle(tag) {
+    const style = CONFIG.DOCS_HEADINGS && CONFIG.DOCS_HEADINGS[tag];
+    return style ? ' style="' + escapeHtml(style) + '"' : '';
   }
   // Puts a node's contents in its place and drops the node itself.
   function unwrap(node) {
@@ -1825,7 +1863,8 @@ Knowledge Blocks, Workspace link, editor style sheet
   // The first lines of an export: the title, then the article's address.
   function exportHeading(source, markdown) {
     if (!CONFIG.EXPORT_SOURCE_LINE) return [];
-    const lines = [markdown ? '# ' + source.title : '<h1>' + escapeHtml(source.title) + '</h1>'];
+    const lines = [markdown ? '# ' + source.title :
+    '<h1' + (source.plain ? docsHeadingStyle('h1') : '') + '>' + escapeHtml(source.title) + '</h1>'];
     const number = state.record && state.record.number;
     if (number) {
       const url = articleUrl(number);
