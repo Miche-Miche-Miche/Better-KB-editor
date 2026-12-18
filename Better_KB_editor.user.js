@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better KB editor
 // @namespace    local.servicenow.better-kb-form
-// @version      0.16.0
+// @version      0.16.1
 // @description  Sticky shortcuts and editor toolbar, accordion controls, export to Google Docs or Markdown, collapsible attachment list and details, full-length editor.
 // @author       Miche (based on Destination LPS KB form by Lucas Vieites)
 // @homepageURL  https://github.com/Miche-Miche-Miche/Better-KB-editor
@@ -72,6 +72,7 @@ otherwise its shortcut icons appear as well.
 Maintainers: keep this note and the changelog up to date.
 */
 /** ChangeLog (newest first):
+v0.16.1: Exports keep the text inside accordions, not only their titles
 v0.16.0: Exports mark where each accordion and quote starts and ends, highlighted
 v0.15.0: Google Docs export keeps the document's own heading sizes and colours
 v0.14.0: Google Docs export drops ServiceNow's formatting; Copy HTML button; one outline around the export buttons
@@ -1811,7 +1812,19 @@ Knowledge Blocks, Workspace link, editor style sheet
   // the editor's placeholders are dropped, and its data-mce-* attributes and
   // mce-* classes are removed, so the export holds the article only.
   function cleanExport(root) {
-    for (const node of root.querySelectorAll('[data-mce-bogus], .mce-offscreen-selection, #mce_marker, script, style')) {
+    // TinyMCE marks its own working markup with data-mce-bogus, and the value
+    // says how much of it is working markup: "all" means the element and
+    // everything inside it, any other value ("1") means that element only.
+    // An accordion's whole body sits in a div marked "1", so the div goes and
+    // the text inside it stays. A marked node holding nothing but TinyMCE's
+    // invisible filler is dropped altogether.
+    for (const node of Array.prototype.slice.call(root.querySelectorAll('[data-mce-bogus]'))) {
+      const whole = node.getAttribute('data-mce-bogus') === 'all';
+      const empty = !node.querySelectorAll('*').length && !/\S/.test(node.textContent || '');
+      if (whole || empty) node.remove();
+      else unwrap(node);
+    }
+    for (const node of root.querySelectorAll('.mce-offscreen-selection, #mce_marker, script, style')) {
       node.remove();
     }
     for (const node of root.querySelectorAll('*')) {
